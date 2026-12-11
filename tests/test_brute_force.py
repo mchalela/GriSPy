@@ -12,7 +12,7 @@ import numpy as np
 import numpy.testing as npt
 import pytest
 
-from grispy import GriSPy
+from grispy import GriSPy, distances
 
 # =========================================================================
 # Test GriSPy class
@@ -354,6 +354,94 @@ def test_nearest_neighbors_precision_with_periodicity(
         d = d[:n_nearest]
         assert len(b[i]) == len(d)
         npt.assert_almost_equal(b[i], d, decimal=14)
+
+
+@pytest.mark.parametrize("metric", ["haversine", "vincenty"])
+@pytest.mark.parametrize("lat", [-85, -60, 0, 30, 60, 85])
+@pytest.mark.parametrize("N_cells", [1, 2, 8, 16])
+@pytest.mark.parametrize("isperiodic", [False, True])
+def test_bubble_precision_spherical(
+    make_grispy_spherical, metric, lat, N_cells, isperiodic
+):
+    gsp = make_grispy_spherical(
+        metric=metric, N_cells=N_cells, isperiodic=isperiodic
+    )
+    distance = getattr(distances, metric)
+
+    # Without periodicity keep the centres away from the longitude edges
+    rng = np.random.default_rng(0)
+    lon = rng.uniform(0, 360, 10) if isperiodic else rng.uniform(100, 260, 10)
+    centres = np.column_stack([lon, np.full(10, lat)])
+    upper_radii = 10.0
+
+    b, _ = gsp.bubble_neighbors(centres, upper_radii, sorted=True)
+
+    for i, centre in enumerate(centres):
+        d = distance(centre, gsp.data, 2)
+        mask = d <= upper_radii
+        d = d[mask]
+
+        assert len(b[i]) == len(d)
+        npt.assert_almost_equal(b[i], sorted(d), decimal=12)
+
+
+@pytest.mark.parametrize("metric", ["haversine", "vincenty"])
+@pytest.mark.parametrize("lat", [-85, -60, 0, 30, 60, 85])
+@pytest.mark.parametrize("N_cells", [1, 2, 8, 16])
+@pytest.mark.parametrize("isperiodic", [False, True])
+def test_shell_precision_spherical(
+    make_grispy_spherical, metric, lat, N_cells, isperiodic
+):
+    gsp = make_grispy_spherical(
+        metric=metric, N_cells=N_cells, isperiodic=isperiodic
+    )
+    distance = getattr(distances, metric)
+
+    # Without periodicity keep the centres away from the longitude edges
+    rng = np.random.default_rng(0)
+    lon = rng.uniform(0, 360, 10) if isperiodic else rng.uniform(100, 260, 10)
+    centres = np.column_stack([lon, np.full(10, lat)])
+    upper_radii = 10.0
+    lower_radii = 5.0
+
+    b, _ = gsp.shell_neighbors(centres, lower_radii, upper_radii, sorted=True)
+
+    for i, centre in enumerate(centres):
+        d = distance(centre, gsp.data, 2)
+        mask = (d <= upper_radii) * (d >= lower_radii)
+        d = d[mask]
+
+        assert len(b[i]) == len(d)
+        npt.assert_almost_equal(b[i], sorted(d), decimal=12)
+
+
+@pytest.mark.parametrize("metric", ["haversine", "vincenty"])
+@pytest.mark.parametrize("lat", [-85, -60, 0, 30, 60, 85])
+@pytest.mark.parametrize("N_cells", [1, 2, 8, 16])
+@pytest.mark.parametrize("isperiodic", [False, True])
+def test_nearest_neighbors_precision_spherical(
+    make_grispy_spherical, metric, lat, N_cells, isperiodic
+):
+    gsp = make_grispy_spherical(
+        metric=metric, N_cells=N_cells, isperiodic=isperiodic
+    )
+    distance = getattr(distances, metric)
+
+    # Without periodicity keep the centres away from the longitude edges
+    rng = np.random.default_rng(0)
+    lon = rng.uniform(0, 360, 10) if isperiodic else rng.uniform(100, 260, 10)
+    centres = np.column_stack([lon, np.full(10, lat)])
+    n_nearest = 8
+
+    b, _ = gsp.nearest_neighbors(centres, n=n_nearest)
+
+    for i, centre in enumerate(centres):
+        d = distance(centre, gsp.data, 2)
+        d = sorted(d)
+        d = d[:n_nearest]
+
+        assert len(b[i]) == len(d)
+        npt.assert_almost_equal(b[i], d, decimal=12)
 
 
 @pytest.mark.parametrize("dim", [2, 3, 4])

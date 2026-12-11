@@ -118,6 +118,21 @@ def make_grispy():
     return _make
 
 
+@pytest.fixture
+def make_grispy_spherical():
+    def _make(metric="haversine", N_cells=8, isperiodic=False):
+        rng = np.random.default_rng(seed=42)
+
+        lon = rng.uniform(0, 360, size=2000)
+        lat = rng.uniform(-90, 90, size=2000)
+        data = np.column_stack([lon, lat])
+        periodic = {0: (0, 360)} if isperiodic else dict()
+
+        return GriSPy(data, N_cells=N_cells, metric=metric, periodic=periodic)
+
+    return _make
+
+
 # =========================================================================
 # Periodicity fixtures
 # =========================================================================
