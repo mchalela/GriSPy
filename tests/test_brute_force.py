@@ -444,6 +444,89 @@ def test_nearest_neighbors_precision_spherical(
         npt.assert_almost_equal(b[i], d, decimal=12)
 
 
+def manhattan(c0, centres, dim):
+    return np.abs(centres - c0).sum(axis=1)
+
+
+def manhattan_brute_force(centre, data, isperiodic):
+    d = np.abs(data - centre)
+    if isperiodic:
+        d = np.minimum(d, 100.0 - d)
+    return d.sum(axis=1)
+
+
+@pytest.mark.parametrize("dim", [2, 3, 4])
+@pytest.mark.parametrize("N_cells", [1, 2, 8, 16])
+@pytest.mark.parametrize("isperiodic", [False, True])
+def test_bubble_precision_custom_metric(make_grispy, dim, N_cells, isperiodic):
+    gsp = make_grispy(
+        dim=dim, N_cells=N_cells, isperiodic=isperiodic, metric=manhattan
+    )
+
+    rng = np.random.default_rng(0)
+    centres = rng.uniform(0, 100, size=(10, dim))
+    upper_radii = 50.0
+
+    b, _ = gsp.bubble_neighbors(centres, upper_radii, sorted=True)
+
+    for i, centre in enumerate(centres):
+        d = manhattan_brute_force(centre, gsp.data, isperiodic)
+        mask = d <= upper_radii
+        d = d[mask]
+
+        assert len(b[i]) == len(d)
+        npt.assert_almost_equal(b[i], sorted(d), decimal=12)
+
+
+@pytest.mark.parametrize("dim", [2, 3, 4])
+@pytest.mark.parametrize("N_cells", [1, 2, 8, 16])
+@pytest.mark.parametrize("isperiodic", [False, True])
+def test_shell_precision_custom_metric(make_grispy, dim, N_cells, isperiodic):
+    gsp = make_grispy(
+        dim=dim, N_cells=N_cells, isperiodic=isperiodic, metric=manhattan
+    )
+
+    rng = np.random.default_rng(0)
+    centres = rng.uniform(0, 100, size=(10, dim))
+    upper_radii = 50.0
+    lower_radii = 10.0
+
+    b, _ = gsp.shell_neighbors(centres, lower_radii, upper_radii, sorted=True)
+
+    for i, centre in enumerate(centres):
+        d = manhattan_brute_force(centre, gsp.data, isperiodic)
+        mask = (d <= upper_radii) * (d >= lower_radii)
+        d = d[mask]
+
+        assert len(b[i]) == len(d)
+        npt.assert_almost_equal(b[i], sorted(d), decimal=12)
+
+
+@pytest.mark.parametrize("dim", [2, 3, 4])
+@pytest.mark.parametrize("N_cells", [1, 2, 8, 16])
+@pytest.mark.parametrize("isperiodic", [False, True])
+def test_nearest_neighbors_precision_custom_metric(
+    make_grispy, dim, N_cells, isperiodic
+):
+    gsp = make_grispy(
+        dim=dim, N_cells=N_cells, isperiodic=isperiodic, metric=manhattan
+    )
+
+    rng = np.random.default_rng(0)
+    centres = rng.uniform(0, 100, size=(10, dim))
+    n_nearest = 8
+
+    b, _ = gsp.nearest_neighbors(centres, n=n_nearest)
+
+    for i, centre in enumerate(centres):
+        d = manhattan_brute_force(centre, gsp.data, isperiodic)
+        d = sorted(d)
+        d = d[:n_nearest]
+
+        assert len(b[i]) == len(d)
+        npt.assert_almost_equal(b[i], d, decimal=12)
+
+
 @pytest.mark.parametrize("dim", [2, 3, 4])
 @pytest.mark.parametrize("N_cells", [1, 2, 8, 16])
 @pytest.mark.parametrize("floatX", [np.float32, np.float64])
