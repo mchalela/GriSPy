@@ -549,7 +549,9 @@ class GriSPy(Grid):
         Example, periodic = { 0: (0, 360), 1: None}.
     metric: str, optional
         Metric definition to compute distances. Options: 'euclid', 'haversine'
-        'vincenty' or a custom callable.
+        'vincenty' or a custom callable. The distance given by a custom
+        callable must be at least as large as the coordinate difference along
+        each axis, otherwise some neighbors can be missed.
 
     Attributes
     ----------
@@ -752,6 +754,11 @@ class GriSPy(Grid):
             neighbor_cells += [
                 np.array(list(map(np.ndarray.flatten, k_grids))).T
             ]
+
+            # The cell radii is only valid for the known metrics, so with a
+            # custom metric every cell in the box is kept
+            if self._metric_func not in METRICS.values():
+                continue
 
             # Calculo la distancia de cada centro i a sus celdas vecinas,
             # luego descarto las celdas que no toca el circulo definido por
