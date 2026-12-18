@@ -35,6 +35,7 @@ METRICS = {
     "vincenty": distances.vincenty,
 }
 
+SPHERICAL = (distances.haversine, distances.vincenty)
 
 EMPTY_ARRAY = np.array([], dtype=int)
 
@@ -548,7 +549,9 @@ class GriSPy(Grid):
         Example, periodic = { 0: (0, 360), 1: None}.
     metric: str, optional
         Metric definition to compute distances. Options: 'euclid', 'haversine'
-        'vincenty' or a custom callable.
+        'vincenty' or a custom callable. The distance given by a custom
+        callable must be at least as large as the coordinate difference along
+        each axis, otherwise some neighbors can be missed.
 
     Attributes
     ----------
@@ -703,6 +706,7 @@ class GriSPy(Grid):
         shell_flag=False,
     ):
         """Retrieve cells touched by the search radius."""
+        box_width = self._box_width(centres, distance_upper_bound)
         cell_point = np.zeros((len(centres), self.dim), dtype=int)
         out_of_field = np.zeros(len(cell_point), dtype=bool)
         for k in range(self.dim):
@@ -710,10 +714,10 @@ class GriSPy(Grid):
                 centres[:, k], bins=self.k_bins[:, k]
             )
             out_of_field[
-                (centres[:, k] - distance_upper_bound > self.k_bins[-1, k])
+                (centres[:, k] - box_width[:, k] > self.k_bins[-1, k])
             ] = True
             out_of_field[
-                (centres[:, k] + distance_upper_bound < self.k_bins[0, k])
+                (centres[:, k] + box_width[:, k] < self.k_bins[0, k])
             ] = True
 
         if np.all(out_of_field):
@@ -725,10 +729,10 @@ class GriSPy(Grid):
         k_cell_max = np.zeros((len(centres), self.dim), dtype=int)
         for k in range(self.dim):
             k_cell_min[:, k] = self._digitize(
-                centres[:, k] - distance_upper_bound, bins=self.k_bins[:, k]
+                centres[:, k] - box_width[:, k], bins=self.k_bins[:, k]
             )
             k_cell_max[:, k] = self._digitize(
-                centres[:, k] + distance_upper_bound, bins=self.k_bins[:, k]
+                centres[:, k] + box_width[:, k], bins=self.k_bins[:, k]
             )
 
             k_cell_min[k_cell_min[:, k] < 0, k] = 0
@@ -750,6 +754,11 @@ class GriSPy(Grid):
             neighbor_cells += [
                 np.array(list(map(np.ndarray.flatten, k_grids))).T
             ]
+
+            # The cell radii is only valid for the known metrics, so with a
+            # custom metric every cell in the box is kept
+            if self._metric_func not in METRICS.values():
+                continue
 
             # Calculo la distancia de cada centro i a sus celdas vecinas,
             # luego descarto las celdas que no toca el circulo definido por
@@ -777,17 +786,35 @@ class GriSPy(Grid):
                 neighbor_cells[i] = EMPTY_ARRAY.copy()
         return neighbor_cells
 
+    def _box_width(self, centres, distance_upper_bound):
+        """Half width of the box that contains the search radius."""
+        box_width = np.tile(distance_upper_bound, (self.dim, 1)).T
+        box_width = box_width.astype(float)
+        if self._metric_func in SPHERICAL:
+            # Away from the equator a circle is wider in longitude, and it
+            # covers every longitude if it contains a pole.
+            lat = np.deg2rad(centres[:, 1])
+            radius = np.deg2rad(distance_upper_bound)
+            ratio = np.clip(np.sin(radius) / np.cos(lat), 0.0, 1.0)
+            box_width[:, 0] = np.where(
+                abs(lat) + radius < np.pi / 2,
+                np.rad2deg(np.arcsin(ratio)),
+                360.0,
+            )
+        return box_width
+
     def _near_boundary(self, centres, distance_upper_bound):
         """Check if given centres are within distance of the grid boundary."""
+        box_width = self._box_width(centres, distance_upper_bound)
         window = np.zeros((len(centres), self.dim), dtype=bool)
         for k in range(self.dim):
             if self.periodic[k] is None:
                 continue
             window[:, k] = (
-                abs(centres[:, k] - self.periodic[k][0]) < distance_upper_bound
+                abs(centres[:, k] - self.periodic[k][0]) < box_width[:, k]
             )
             window[:, k] += (
-                abs(centres[:, k] - self.periodic[k][1]) < distance_upper_bound
+                abs(centres[:, k] - self.periodic[k][1]) < box_width[:, k]
             )
         return window.sum(axis=1, dtype=bool)
 
@@ -805,7 +832,24 @@ class GriSPy(Grid):
         indices = np.arange(len(centres))[near_boundary]
         terran_indices = np.repeat(indices, multiplicity)
 
-        return terran_centres, terran_indices
+        # keep only the terran centres whose search radius reaches the domain
+        box_width = self._box_width(
+            terran_centres, np.asarray(distance_upper_bound)[terran_indices]
+        )
+        low, high = self.periodic.edges_asarray()
+        mask = np.all(terran_centres + box_width >= low, axis=1)
+        mask *= np.all(terran_centres - box_width <= high, axis=1)
+
+        return terran_centres[mask], terran_indices[mask]
+
+    def _drop_repeated(self, distances, indices, terran_indices):
+        """Drop neighbors found by both a centre and its terran centres."""
+        # Spherical distances already wrap, so a centre and its terran centres
+        # are at the same distance of every point.
+        for i in np.unique(terran_indices):
+            _, unique = np.unique(indices[i], return_index=True)
+            distances[i] = distances[i][unique]
+            indices[i] = indices[i][unique]
 
     # =========================================================================
     # PERIODICITY
@@ -946,6 +990,11 @@ class GriSPy(Grid):
                     (neighbors_indices[i], terran_neighbors_indices[t])
                 )
 
+            if self._metric_func in SPHERICAL:
+                self._drop_repeated(
+                    neighbors_distances, neighbors_indices, terran_indices
+                )
+
         for i in range(len(centres)):
             mask_distances = neighbors_distances[i] <= distance_upper_bound[i]
             neighbors_distances[i] = neighbors_distances[i][mask_distances]
@@ -1066,6 +1115,11 @@ class GriSPy(Grid):
 
                 neighbors_indices[i] = np.concatenate(
                     (neighbors_indices[i], terran_neighbors_indices[t])
+                )
+
+            if self._metric_func in SPHERICAL:
+                self._drop_repeated(
+                    neighbors_distances, neighbors_indices, terran_indices
                 )
 
         for i in range(len(centres)):

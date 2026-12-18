@@ -338,3 +338,55 @@ def test_mirror_to_wrap_and_back(levels, dim):
     for pi, part in zip(p, parts):
         expected = np.vstack((pi,) * m)
         npt.assert_array_almost_equal(part, expected, decimal=12)
+
+
+# =========================================================
+# GRISPY SEARCH
+# =========================================================
+
+
+def test_mirror_universe_reach_domain(make_grispy):
+    # A mirror centre is needed only if its search radius reaches the domain
+    gsp = make_grispy(dim=2, isperiodic=True)
+
+    centres = np.array([[5.0, 50.0], [95.0, 50.0], [5.0, 95.0], [50.0, 50.0]])
+    upper_radii = np.full(len(centres), 10.0)
+
+    exp_mirrors = np.array(
+        [
+            [105.0, 50.0],
+            [-5.0, 50.0],
+            [5.0, -5.0],
+            [105.0, -5.0],
+            [105.0, 95.0],
+        ]
+    )
+    exp_indices = np.array([0, 1, 2, 2, 2])
+
+    mirrors, indices = gsp._mirror_universe(centres, upper_radii)
+    npt.assert_array_equal(mirrors, exp_mirrors)
+    npt.assert_array_equal(indices, exp_indices)
+
+
+@pytest.mark.parametrize("metric", ["haversine", "vincenty"])
+@pytest.mark.parametrize("N_cells", [1, 2, 8, 16])
+def test_spherical_no_duplicates(make_grispy_spherical, metric, N_cells):
+    # Spherical distances already wrap in longitude: a centre and its
+    # mirrors are at the same distance of every point. Each neighbor must
+    # be returned only once.
+    gsp = make_grispy_spherical(
+        metric=metric, N_cells=N_cells, isperiodic=True
+    )
+
+    centres = np.array([[5.0, 0.0], [355.0, 0.0]])
+    upper_radii = 10.0
+    lower_radii = 5.0
+    n_nearest = 8
+
+    _, bubble_ind = gsp.bubble_neighbors(centres, upper_radii)
+    _, shell_ind = gsp.shell_neighbors(centres, lower_radii, upper_radii)
+    _, nearest_ind = gsp.nearest_neighbors(centres, n=n_nearest)
+
+    for ind in bubble_ind + shell_ind + nearest_ind:
+        assert len(ind) > 0
+        assert len(np.unique(ind)) == len(ind)

@@ -8,21 +8,48 @@
 #   Full Text: https://github.com/mchalela/GriSPy/blob/master/LICENSE
 
 
-"""Functions to benchmark GriSPy methods."""
+"""Functions to benchmark GriSPy methods.
+
+Time vs. number of cells, the default::
+
+    report = time_benchmark()
+    report.plot()
+
+Comparison with cKDTree and BallTree in clustered data, as in Figure 6 of
+the GriSPy paper (Chalela et al. 2021)::
+
+    report = time_benchmark(
+        n_data=[10**4, 10**5, 10**6, 10**7],
+        n_centres=[10**3, 10**4, 10**5],
+        n_cells=[64],
+        methods=["grispy", "ckdtree", "balltree"],
+        clustered=True,
+    )
+    report.plot_scaling()
+    report.save_report()
+"""
 
 import itertools
 import json
 import os
+import platform
 import time
-from timeit import Timer
 
 import attr
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import scipy
+from scipy.spatial import cKDTree
 
 from grispy import GriSPy
 from grispy import __version__ as grispy_version
+
+try:
+    import sklearn
+    from sklearn.neighbors import BallTree
+except ImportError:  # only needed for the "balltree" method
+    sklearn = None
 
 # =============================================================================
 # GRISPY PARAMS
@@ -32,23 +59,27 @@ from grispy import __version__ as grispy_version
 NDATA = [10_000, 100_000, 1_000_000, 10_000_000]
 NCENTRES = [10, 100, 1_000]
 NCELLS = [4, 8, 16, 32, 64]
+METHODS = ["grispy"]
 
-# Constant params
-DOMAIN = (0, 100)
-UPPER_RADII = 5.0
-LOWER_RADII = 2.0
-N_NEAREST = 100
-PERIODICITY = {}
+# Constant params: unit box and a search radius of 1% of the box size.
+DOMAIN = (0, 1)
+RADIUS = 0.01
 
-# Timer statements
-BUILD_STATEMENT = "GriSPy(**build_kwargs)"
-QUERY_STATEMENT = "gsp.bubble_neighbors(**query_kwargs)"
+# Clustered data is a Rayleigh-Levy flight: a random walk with power-law
+# step lengths, P(> l) = (LEVY_STEP / l)**LEVY_ALPHA. Its correlation function
+# is a power law of slope LEVY_ALPHA - 3. The values approximate the N-body
+# simulation of the GriSPy paper, xi(r) = (r / r0)**-1.8 with r0 ~ RADIUS.
+# The amplitude depends on the length of the flight, so it is kept fixed.
+LEVY_ALPHA = 1.2
+LEVY_STEP = 2.5e-4
+LEVY_NPOINTS = 10_000_000
 
 # Others
 NS2S = 1e-9  # Nanoseconds to seconds factor
 
 # Columns of the timing report DataFrame.
 REPORT_COLUMNS = [
+    "method",
     "n_data",
     "n_centres",
     "n_cells",
@@ -56,7 +87,18 @@ REPORT_COLUMNS = [
     "QT_mean",
     "BT_std",
     "QT_std",
+    "n_neighbors",
 ]
+
+# Scaling plot design, same as Figure 6 of the GriSPy paper: one color per
+# n_centres, and one name and line style per method. Each method has its
+# legend in a different panel, in this order.
+COLORS = ["g", "r", "b", "c", "m", "k"]
+METHOD_STYLES = {
+    "balltree": ("BallTree", "--"),
+    "grispy": ("GriSPy", "-"),
+    "ckdtree": ("cKDTree", (0, (3, 1, 1, 1, 1, 1))),
+}
 
 
 # =============================================================================
@@ -86,14 +128,42 @@ def parameter_grid(parameters):
     return grid
 
 
-def generate_points(n_data, n_centres, dim, seed=None):
-    """Generate uniform random distributions."""
+def generate_points(n_points, dim, clustered=False, seed=None):
+    """Generate a uniform or clustered random distribution."""
     low, high = DOMAIN
     # random generator
     rng = np.random.default_rng(seed=seed)
-    data = rng.uniform(low, high, size=(n_data, dim))
-    centres = rng.uniform(low, high, size=(n_centres, dim))
-    return data, centres
+    if not clustered:
+        return rng.uniform(low, high, size=(n_points, dim))
+
+    # Rayleigh-Levy flight: isotropic steps with power-law lengths, wrapped
+    # into the box. The points are a random subsample of the flight.
+    n_flight = max(n_points, LEVY_NPOINTS)
+    steps = rng.standard_normal((n_flight, dim))
+    steps /= np.linalg.norm(steps, axis=1, keepdims=True)
+    steps *= LEVY_STEP * (1 - rng.random((n_flight, 1))) ** (-1 / LEVY_ALPHA)
+    flight = low + np.cumsum(steps, axis=0) % (high - low)
+    return flight[rng.choice(n_flight, n_points, replace=False)]
+
+
+def build_index(method, data, n_cells):
+    """Build the search structure of the given method."""
+    if method == "grispy":
+        return GriSPy(data, N_cells=n_cells)
+    if method == "ckdtree":
+        return cKDTree(data)
+    if method == "balltree":
+        return BallTree(data)
+    raise ValueError(f"Unknown method `{method}`.")
+
+
+def query_index(method, index, centres):
+    """Indices of the neighbors within RADIUS of each centre."""
+    if method == "grispy":
+        return index.bubble_neighbors(centres, distance_upper_bound=RADIUS)[1]
+    if method == "ckdtree":
+        return index.query_ball_point(centres, RADIUS)
+    return index.query_radius(centres, RADIUS)
 
 
 # =============================================================================
@@ -112,9 +182,12 @@ class TimeReport:
     def fix_and_group(self, fixed_col):
         varied_col = "n_centres" if fixed_col == "n_data" else "n_data"
 
-        fixed_value = self.report[fixed_col].max()
+        # The n_cells plot is for a single method: the first one.
+        report = self.report[self.report["method"] == self.axes["method"][0]]
+
+        fixed_value = report[fixed_col].max()
         gby = (
-            self.report.groupby(fixed_col)
+            report.groupby(fixed_col)
             .get_group(fixed_value)
             .groupby(varied_col)
         )
@@ -132,7 +205,7 @@ class TimeReport:
             bt_std, qt_std = gr["BT_std"], gr["QT_std"]
 
             tt = bt + qt
-            tt_std = (bt_std ** 2 + qt_std ** 2) ** 0.5
+            tt_std = (bt_std**2 + qt_std**2) ** 0.5
 
             label_name = f"{label} = {name}"
             line = ax_bt.plot(ncells, bt, "-", label=label_name)
@@ -201,6 +274,53 @@ class TimeReport:
         version = "diff" if is_diff else self.metadata["version"]
         fig = ax[0, 0].figure
         fig.suptitle(f"GriSPy {version} time report")
+        return ax
+
+    def plot_scaling(self, ax=None):
+        """Time vs. n_data plot to compare methods.
+
+        One line per method (line style) and n_centres (color), for the
+        higher n_cells value. Same design as Figure 6 of the GriSPy paper.
+        """
+        if ax is None:
+            _, ax = plt.subplots(1, 3, figsize=(15, 4.5))
+
+        report = self.report
+        report = report[report["n_cells"] == report["n_cells"].max()]
+        colors = dict(zip(self.axes["n_centres"], COLORS))
+
+        for (method, nct), gr in report.groupby(["method", "n_centres"]):
+            bt, qt = gr["BT_mean"], gr["QT_mean"]
+            bt_std, qt_std = gr["BT_std"], gr["QT_std"]
+
+            tt = bt + qt
+            tt_std = (bt_std**2 + qt_std**2) ** 0.5
+
+            name, linestyle = METHOD_STYLES[method]
+            label = f"{name} Ncent $10^{{{np.log10(nct):g}}}$"
+            legend_ax = ax[list(METHOD_STYLES).index(method)]
+
+            times = [(bt, bt_std), (qt, qt_std), (tt, tt_std)]
+            for axi, (t, t_std) in zip(ax, times):
+                axi.errorbar(
+                    gr["n_data"],
+                    t,
+                    yerr=t_std,
+                    color=colors[nct],
+                    linestyle=linestyle,
+                    label=label if axi is legend_ax else None,
+                )
+
+        dim = self.metadata["dim"]
+        titles = ["Build Time", f"Query Time (dim {dim})", "Total Time"]
+        for axi, title in zip(ax, titles):
+            axi.set_title(title)
+            axi.set_xlabel("N")
+            axi.set_ylabel("time (s)")
+            axi.loglog()
+            axi.grid()
+            if axi.get_legend_handles_labels()[0]:
+                axi.legend(loc="lower right")
         return ax
 
     # =====================================================
@@ -281,18 +401,23 @@ def time_benchmark(
     n_data=NDATA,
     n_centres=NCENTRES,
     n_cells=NCELLS,
+    methods=METHODS,
+    clustered=False,
     dim=3,
     repeats=10,
     seed=42,
 ):
     """Create time benchmark statistics.
 
-    For every point in the parameter grid the build and query times are
-    measured over ``repeats`` independent data realizations: each realization
-    regenerates the data and centres from a distinct, deterministically
-    derived seed, so the reported standard deviation reflects true
-    realization-to-realization variance (not timer jitter on a single
-    dataset). The whole run is reproducible from the single master ``seed``.
+    The points are generated once: the data of each ``n_data`` are the first
+    points and the centres are a random selection of all of them. For every
+    point in the parameter grid the build and query times are measured over
+    ``repeats`` realizations: each one builds the index again and queries a
+    new selection of centres. The whole run is reproducible from the single
+    master ``seed``.
+
+    Methods are "grispy", "ckdtree" and "balltree". Only the first one uses
+    ``n_cells``.
     """
     # Report which version is being measured (useful when running this tool
     # standalone against an older installed GriSPy to compare versions).
@@ -306,59 +431,78 @@ def time_benchmark(
     timer_ns = time.perf_counter_ns
 
     # Report axes and self-describing metadata.
-    axes = {"n_data": n_data, "n_centres": n_centres, "n_cells": n_cells}
+    axes = {
+        "method": methods,
+        "n_data": n_data,
+        "n_centres": n_centres,
+        "n_cells": n_cells,
+    }
     metadata = {
         "version": grispy_version,
+        "python": platform.python_version(),
+        "numpy": np.__version__,
+        "scipy": scipy.__version__,
+        "sklearn": getattr(sklearn, "__version__", None),
         "dim": dim,
         "repeats": repeats,
         "seed": seed,
         "query": "bubble_neighbors",
         "metric": "euclid",
-        "radius": UPPER_RADII,
+        "radius": RADIUS,
         "domain": list(DOMAIN),
+        "clustered": clustered,
     }
     report = []
 
-    # Derive `repeats` independent, reproducible seeds from the master seed.
-    # Each realization uses its own child seed.
-    realization_seeds = np.random.SeedSequence(seed).spawn(repeats)
+    # Derive independent, reproducible seeds from the master seed: one for
+    # the points and one for each realization.
+    points_seed, *realization_seeds = np.random.SeedSequence(seed).spawn(
+        repeats + 1
+    )
+    points = generate_points(max(n_data), dim, clustered, points_seed)
 
     # Compute the parameter space
-    pdict = {"n_data": n_data, "n_centres": n_centres, "n_cells": n_cells}
+    pdict = {"method": methods, "n_data": n_data, "n_cells": n_cells}
     grid = parameter_grid(pdict)
 
     for p in grid:
-        ndt, nct, ncl = p["n_data"], p["n_centres"], p["n_cells"]
+        method, ndt, ncl = p["method"], p["n_data"], p["n_cells"]
+        data = points[:ndt]
+        print(f"{method} n_data={ndt} n_cells={ncl} ", end="", flush=True)
 
-        build_time, query_time = [], []
+        build_time = []
+        query_time = {nct: [] for nct in n_centres}
+        n_neighbors = {nct: [] for nct in n_centres}
         for rseed in realization_seeds:
-            # New data realization for each repeat.
-            data, centres = generate_points(ndt, nct, dim, rseed)
-            build_kwargs = {"data": data, "N_cells": ncl}
-            query_kwargs = {
-                "centres": centres,
-                "distance_upper_bound": UPPER_RADII,
-            }
+            rng = np.random.default_rng(rseed)
 
             # Time a single build on this realization.
-            build_globals = {"GriSPy": GriSPy, "build_kwargs": build_kwargs}
-            build_timer = Timer(
-                stmt=BUILD_STATEMENT, globals=build_globals, timer=timer_ns
-            )
-            build_time.append(build_timer.timeit(number=1))
+            t0 = timer_ns()
+            index = build_index(method, data, ncl)
+            build_time.append(timer_ns() - t0)
 
-            # Time a single query on this realization.
-            gsp = GriSPy(**build_kwargs)
-            query_globals = {"gsp": gsp, "query_kwargs": query_kwargs}
-            query_timer = Timer(
-                stmt=QUERY_STATEMENT, globals=query_globals, timer=timer_ns
-            )
-            query_time.append(query_timer.timeit(number=1))
+            # Time a single query for each new selection of centres.
+            for nct in n_centres:
+                centres = points[rng.choice(len(points), nct, replace=False)]
+
+                t0 = timer_ns()
+                neighbors = query_index(method, index, centres)
+                query_time[nct].append(timer_ns() - t0)
+                n_neighbors[nct].append(sum(map(len, neighbors)))
+
+            # Free the index now, not during the next timed build.
+            del index, neighbors
+            print(".", end="", flush=True)
 
         # Save time values. Convert nanoseconds to seconds.
         bt_mean, bt_std = stats(build_time) * NS2S
-        qt_mean, qt_std = stats(query_time) * NS2S
-        report.append([ndt, nct, ncl, bt_mean, qt_mean, bt_std, qt_std])
+        print(f" BT = {bt_mean:.3g} s")
+        for nct in n_centres:
+            qt_mean, qt_std = stats(query_time[nct]) * NS2S
+            ngb = np.mean(n_neighbors[nct])
+            report.append(
+                [method, ndt, nct, ncl, bt_mean, qt_mean, bt_std, qt_std, ngb]
+            )
 
     # Prepare report data frame
     df = pd.DataFrame(report, columns=REPORT_COLUMNS)

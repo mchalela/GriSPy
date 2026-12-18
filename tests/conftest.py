@@ -107,13 +107,28 @@ def grispy_input():
 
 @pytest.fixture
 def make_grispy():
-    def _make(dim=2, N_cells=8, isperiodic=False):
+    def _make(dim=2, N_cells=8, isperiodic=False, metric="euclid"):
         rng = np.random.default_rng(seed=42)
 
         data = rng.uniform(0, 100, size=(100, dim))
         periodic = {k: (0, 100) for k in range(dim)} if isperiodic else dict()
 
-        return GriSPy(data, N_cells=N_cells, periodic=periodic)
+        return GriSPy(data, N_cells=N_cells, periodic=periodic, metric=metric)
+
+    return _make
+
+
+@pytest.fixture
+def make_grispy_spherical():
+    def _make(metric="haversine", N_cells=8, isperiodic=False):
+        rng = np.random.default_rng(seed=42)
+
+        lon = rng.uniform(0, 360, size=2000)
+        lat = rng.uniform(-90, 90, size=2000)
+        data = np.column_stack([lon, lat])
+        periodic = {0: (0, 360)} if isperiodic else dict()
+
+        return GriSPy(data, N_cells=N_cells, metric=metric, periodic=periodic)
 
     return _make
 

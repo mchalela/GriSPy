@@ -1,0 +1,9 @@
+# Benchmark environment with the latest versions as of 2026-12-11.
+# Python 3.14. Install GriSPy from the working tree: pip install -e .
+numpy==2.5.5
+scipy==1.18.1
+scikit-learn==1.10.0
+attrs==26.1.0
+joblib==1.6.0
+pandas==3.1.2
+matplotlib==3.11.2
