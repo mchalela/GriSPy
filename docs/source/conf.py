@@ -90,3 +90,7 @@ html_static_path = ['_static']
 
 # -- Options for nbsphinx output -------------------------------------------------
 #nbsphinx_prompt_width = "0pt"
+
+# Notebooks without stored outputs are executed at build time. Plotly figures
+# must be written as HTML to be shown, with plotly.js loaded from a CDN.
+os.environ["PLOTLY_RENDERER"] = "notebook_connected"

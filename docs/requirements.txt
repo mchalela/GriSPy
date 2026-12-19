@@ -3,3 +3,4 @@ Sphinx
 sphinx-rtd-theme
 nbsphinx
 docutils
+plotly
