@@ -94,3 +94,8 @@ html_static_path = ['_static']
 # Notebooks without stored outputs are executed at build time. Plotly figures
 # must be written as HTML to be shown, with plotly.js loaded from a CDN.
 os.environ["PLOTLY_RENDERER"] = "notebook_connected"
+
+# Thumbnails of the gallery for the notebooks without an image output.
+nbsphinx_thumbnails = {
+    "gallery/euclid_3d": "_static/gallery_euclid_3d.png",
+}
