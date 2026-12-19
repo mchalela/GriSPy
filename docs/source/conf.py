@@ -99,4 +99,5 @@ os.environ["PLOTLY_RENDERER"] = "notebook_connected"
 nbsphinx_thumbnails = {
     "gallery/euclid_3d": "_static/gallery_euclid_3d.png",
     "gallery/sphere": "_static/gallery_sphere.png",
+    "gallery/density": "_static/gallery_density.png",
 }
