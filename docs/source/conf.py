@@ -98,4 +98,5 @@ os.environ["PLOTLY_RENDERER"] = "notebook_connected"
 # Thumbnails of the gallery for the notebooks without an image output.
 nbsphinx_thumbnails = {
     "gallery/euclid_3d": "_static/gallery_euclid_3d.png",
+    "gallery/sphere": "_static/gallery_sphere.png",
 }

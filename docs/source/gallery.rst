@@ -7,3 +7,4 @@ Tutorial and examples of GriSPy. The examples have interactive 3D figures.
 
    tutorial.ipynb
    gallery/euclid_3d.ipynb
+   gallery/sphere.ipynb
