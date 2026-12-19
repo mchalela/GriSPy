@@ -70,8 +70,8 @@ This class indexes a set of k-dimensional points in a regular grid providing a f
    :caption: Contents:
 
    installation
+   gallery
    licence
-   tutorial.ipynb
    api
 
 ----------------------------------------------------------------
