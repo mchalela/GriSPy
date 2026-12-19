@@ -1,0 +1,10 @@
+/* Gallery with two columns of thumbnails. */
+.nbsphinx-gallery {
+    grid-template-columns: repeat(2, 1fr);
+}
+
+/* The image area follows the width of the card. */
+.nbsphinx-gallery > a > div:first-child {
+    height: auto;
+    aspect-ratio: 4 / 3;
+}
